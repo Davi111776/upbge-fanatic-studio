@@ -1,0 +1,65 @@
+name: Build UPBGE Windows 64-bit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Subversion
+        shell: pwsh
+        run: choco install svn --yes --no-progress
+
+      - name: Download UPBGE prebuilt libraries
+        shell: pwsh
+        run: |
+          $svn = "${env:ProgramFiles}\TortoiseSVN\bin\svn.exe"
+          if (-not (Test-Path $svn)) {
+            $svn = "svn"
+          }
+          $libDir = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "lib\win64_vc15"
+          New-Item -ItemType Directory -Force -Path (Split-Path $libDir -Parent) | Out-Null
+          & $svn checkout --quiet https://svn.blender.org/svnroot/bf-blender/trunk/lib/win64_vc15 $libDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download UPBGE libraries" }
+
+      - name: Configure and compile Release
+        shell: cmd
+        run: |
+          call make.bat 2022 x64 ninja release
+          if errorlevel 1 exit /b %errorlevel%
+
+      - name: Locate portable build
+        id: locate
+        shell: pwsh
+        run: |
+          $buildDir = Join-Path (Split-Path $env:GITHUB_WORKSPACE -Parent) "build_windows"
+          $exe = Get-ChildItem $buildDir -Filter "blender.exe" -Recurse |
+            Where-Object { $_.FullName -match "\\bin\\" } |
+            Select-Object -First 1
+          if (-not $exe) { throw "blender.exe was not produced" }
+          "BIN_DIR=$($exe.Directory.FullName.Replace('\', '/'))" >> $env:GITHUB_OUTPUT
+
+      - name: Create portable archive
+        shell: pwsh
+        run: |
+          $binDir = "${{ steps.locate.outputs.BIN_DIR }}"
+          Compress-Archive -Path "$binDir\*" -DestinationPath "$env:GITHUB_WORKSPACE\UPBGE-Fanatic-Windows-x64.zip"
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: UPBGE-Fanatic-Windows-x64
+          path: UPBGE-Fanatic-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
